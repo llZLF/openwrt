@@ -1,0 +1,13 @@
+Package: hostapd-common
+Version: 2023-06-22-599d00be-1.2
+Depends: libc
+Source: package/network/services/hostapd
+SourceName: hostapd-common
+License: BSD-3-Clause
+Section: net
+SourceDateEpoch: 1753195057
+CPE-ID: cpe:/a:w1.fi:hostapd
+Maintainer: Felix Fietkau <nbd@nbd.name>
+Architecture: aarch64_cortex-a53
+Installed-Size: 12662
+Description:  hostapd/wpa_supplicant common support files
