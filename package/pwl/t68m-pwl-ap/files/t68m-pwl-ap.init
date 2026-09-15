@@ -1,0 +1,92 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+USE_PROCD=1
+
+PWL_IF="wlan0"
+PWL_AP_ADDR="192.168.50.1/24"
+PWL_HOSTAPD_CONF="/etc/pwl/hostapd-pwl.conf"
+PWL_DHCP_CONF="/etc/pwl/dnsmasq-pwl.conf"
+PWL_UKEY_DEVICE="/dev/sg0"
+PWL_UKEY_WAIT_SECONDS=15
+
+is_pwl_ap() {
+	[ "$(cat /etc/pwl-role 2>/dev/null)" = "AP" ]
+}
+
+wait_for_phy() {
+	for wait_step in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+		iw phy phy0 info >/dev/null 2>&1 && return 0
+		sleep 1
+	done
+	return 1
+}
+
+wait_for_ukey() {
+	local wait_step=0
+
+	while [ "$wait_step" -lt "$PWL_UKEY_WAIT_SECONDS" ]; do
+		if [ -c "$PWL_UKEY_DEVICE" ] && [ -r "$PWL_UKEY_DEVICE" ] && \
+		   [ -w "$PWL_UKEY_DEVICE" ]; then
+			logger -t t68m-pwl-ap \
+				"formal UKey device ready: $PWL_UKEY_DEVICE"
+			return 0
+		fi
+		wait_step=$((wait_step + 1))
+		sleep 1
+	done
+
+	logger -t t68m-pwl-ap \
+		"formal UKey unavailable after ${PWL_UKEY_WAIT_SECONDS}s: $PWL_UKEY_DEVICE"
+	return 1
+}
+
+prepare_ap_interface() {
+	modprobe rk_crypto >/dev/null 2>&1 || \
+		insmod "/lib/modules/$(uname -r)/rk_crypto.ko" >/dev/null 2>&1 || \
+		[ -d /sys/module/rk_crypto ] || return 1
+	wait_for_phy || return 1
+
+	wifi down >/dev/null 2>&1 || true
+	/etc/init.d/wpad stop >/dev/null 2>&1 || true
+	sleep 3
+
+	iw dev "$PWL_IF" del >/dev/null 2>&1 || true
+	sleep 1
+	iw phy phy0 interface add "$PWL_IF" type __ap >/dev/null 2>&1 || return 1
+	ip link set "$PWL_IF" nomaster >/dev/null 2>&1 || true
+	ip link set "$PWL_IF" up || return 1
+	ip -4 addr flush dev "$PWL_IF"
+	ip -4 addr add "$PWL_AP_ADDR" dev "$PWL_IF" || return 1
+}
+
+start_service() {
+	is_pwl_ap || return 0
+	[ -s "$PWL_HOSTAPD_CONF" ] || return 1
+	[ -s "$PWL_DHCP_CONF" ] || return 1
+	wait_for_ukey || return 1
+	prepare_ap_interface || return 1
+
+	procd_open_instance hostapd
+	procd_set_param command /usr/sbin/hostapd "$PWL_HOSTAPD_CONF"
+	procd_set_param env PWL_UKEY_MODE=real PWL_UKEY_DEVICE="$PWL_UKEY_DEVICE"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	procd_open_instance dnsmasq
+	procd_set_param command /usr/sbin/dnsmasq --keep-in-foreground --conf-file="$PWL_DHCP_CONF"
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	logger -t t68m-pwl-ap "PWL AP starting on $PWL_IF at $PWL_AP_ADDR"
+}
+
+service_stopped() {
+	ip -4 addr flush dev "$PWL_IF" 2>/dev/null || true
+	iw dev "$PWL_IF" del >/dev/null 2>&1 || true
+}
